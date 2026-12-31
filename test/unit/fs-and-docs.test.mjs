@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { assertInsideRoot, normalizeRelDir, writeAtomic } from '../../src/shared/fs-safe.js'
-import { attachmentsOf, checkDoc, docsNote, ensureDocs, resolveTarget, templateOf, writeDoc } from '../../src/workflow/docs.js'
+import { attachmentsOf, checkDoc, docFileName, docsNote, ensureDocs, resolveTarget, templateOf, writeDoc } from '../../src/workflow/docs.js'
 import { gateRequiredDocs, levelDef } from '../../src/workflow/level.js'
 import { pathsOverlap, requiresDeclaration, validateAssignments } from '../../src/workflow/dispatch.js'
 import { buildFixPackage, buildWhiteboxBrief, createReworkTracker, parseBlackbox, parseWhitebox } from '../../src/workflow/qa-handoff.js'
@@ -42,6 +42,50 @@ test('fs-safe: assertInsideRoot blocks path traversal and symlink escapes', () =
     assert.equal(assertInsideRoot(work, join(linkDir, 'new-file.md')).ok, false)
     assert.equal(assertInsideRoot(work, join(linkDir, 'secret.txt')).ok, false)
   }
+}))
+
+test('fs-safe + workflow/docs: preserve Chinese characters and spaces in workspace and document paths', () => withTempDir((root) => {
+  const cwd = join(root, '个人工作区 demo app')
+  mkdirSync(cwd)
+  const config = { docs: { dir: '.\\.flow\\项目 文档\\' } }
+  const dir = '.flow/项目 文档'
+  const rel = `${dir}/${docFileName('01')}`
+  assert.equal(normalizeRelDir(config.docs.dir), dir)
+  assert.deepEqual(assertInsideRoot(cwd, rel), { ok: true, abs: join(cwd, rel), rel })
+  assert.equal(normalizeRelDir('../同级 目录', '.flow/docs'), '.flow/docs')
+  assert.equal(assertInsideRoot(cwd, '../同级 目录/空 文件.md').ok, false)
+
+  const init = ensureDocs({ config, cwd, ids: ['01'] })
+  assert.deepEqual(init.created, ['01'])
+  assert.ok(existsSync(join(cwd, rel)))
+  for (const [target, path] of [[{ kind: 'doc', id: '01' }, rel], [{ kind: 'spec' }, '.flow/spec.md']]) {
+    const content = '# 中文 标题'
+    const result = writeDoc({ config, cwd, target, content })
+    assert.equal(result.ok, true)
+    assert.equal(result.path, path)
+    assert.ok(readFileSync(join(cwd, path), 'utf8').endsWith(content))
+  }
+}))
+
+test('fs-safe + workflow/docs: reject a docs link to a sibling with Chinese characters and spaces', (t) => withTempDir((root) => {
+  const cwd = join(root, '个人工作区 demo app')
+  const outside = join(root, '同级 目录')
+  const link = join(cwd, '.flow', 'docs')
+  mkdirSync(join(cwd, '.flow'), { recursive: true })
+  mkdirSync(outside)
+  writeFileSync(join(outside, '空 文件.md'), '')
+  try {
+    symlinkSync(outside, link, 'junction')
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(error.code)) throw error
+    return t.skip(`无法创建目录链接：${error.code}`)
+  }
+
+  assert.equal(assertInsideRoot(cwd, join(link, '空 文件.md')).ok, false)
+  assert.equal(assertInsideRoot(cwd, join(link, docFileName('01'))).ok, false)
+  assert.equal(ensureDocs({ cwd, ids: ['01'] }).errors.length, 1)
+  assert.equal(writeDoc({ cwd, target: { kind: 'doc', id: '01' }, content: '# 测试' }).ok, false)
+  assert.deepEqual(readdirSync(outside), ['空 文件.md'])
 }))
 
 test('fs-safe: concurrent writeAtomic leaves no stray .tmp files and valid content', async () => {
